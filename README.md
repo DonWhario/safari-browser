@@ -3,6 +3,8 @@
 Un navegador web ligero inspirado en Safari para el escritorio Linux, construido con
 **Rust**, **GTK3** y **WebKit2GTK** — el mismo motor que usa Safari.
 
+![Safari para Linux — página de inicio](docs/screenshot.png)
+
 ## Características
 
 - **Navegación por pestañas** reordenables, con barra de direcciones centrada y
