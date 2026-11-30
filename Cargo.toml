@@ -1,0 +1,23 @@
+[package]
+name = "safari-browser"
+version = "0.1.0"
+edition = "2021"
+description = "A Safari-like web browser for Linux built with Rust, GTK3 and WebKit2GTK"
+license = "MIT"
+
+[[bin]]
+name = "safari-browser"
+path = "src/main.rs"
+
+[dependencies]
+gtk = "0.18"
+gdk = "0.18"
+glib = "0.18"
+# Target the WebKit 2.40 API level (the installed runtime is 2.54, newer still),
+# which enables version-gated APIs such as the "create" signal for new windows.
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

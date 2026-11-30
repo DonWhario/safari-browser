@@ -1,0 +1,6 @@
+# Artefactos de compilación
+/target
+/dist
+
+# Lanzador local de desarrollo (contiene rutas absolutas de la máquina)
+/safari-browser.desktop

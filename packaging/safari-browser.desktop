@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Safari para Linux
+GenericName=Navegador web
+Comment=Navegador tipo Safari hecho en Rust + GTK + WebKit
+Exec=/usr/bin/safari-browser %U
+Icon=safari-browser
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true
+StartupWMClass=safari-browser
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+Keywords=navegador;web;internet;safari;webkit;

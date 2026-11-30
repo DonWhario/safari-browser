@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inicio</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --tile: rgba(255,255,255,0.14);
+    --glass: rgba(255,255,255,0.18);
+    --stroke: rgba(255,255,255,0.35);
+    --text: #f5f5f7;
+    --panel-bg: rgba(250,250,252,0.82);
+    --panel-text: #1d1d1f;
+    font-family: -apple-system, "SF Pro Text", "Helvetica Neue", "Cantarell", "Segoe UI", sans-serif;
+  }
+  html, body { height: 100%; }
+  body {
+    min-height: 100vh;
+    color: var(--text);
+    overflow-x: hidden;
+    position: relative;
+  }
+
+  /* ---------- Background image (SVG waves) ---------- */
+  #bg {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    background: #5b4fa0;
+  }
+  #bg svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #bg .variant { display: none; }
+  #bg.show .variant.active { display: block; }
+  body.no-bg #bg { background: #2a2a35; }
+  body.no-bg #bg .variant { display: none !important; }
+
+  /* ---------- Layout ---------- */
+  main {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 42px;
+    padding: 64px clamp(24px, 9vw, 150px) 120px;
+  }
+  .section-title {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin-bottom: 18px;
+    text-shadow: 0 1px 10px rgba(0,0,0,0.25);
+  }
+  section[hidden] { display: none; }
+
+  /* ---------- Favorites ---------- */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+    gap: 20px 14px;
+    max-width: 720px;
+  }
+  a.tile {
+    text-decoration: none; color: inherit;
+    display: flex; flex-direction: column; align-items: center; gap: 9px;
+  }
+  .tile .icon {
+    width: 64px; height: 64px;
+    border-radius: 15px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 26px; font-weight: 700; color: #fff;
+    box-shadow: 0 6px 16px rgba(0,0,0,0.18);
+    transition: transform .14s ease, box-shadow .14s ease;
+  }
+  a.tile:hover .icon { transform: translateY(-3px) scale(1.05); box-shadow: 0 12px 24px rgba(0,0,0,0.28); }
+  .tile .label {
+    font-size: 12px; max-width: 80px; text-align: center;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    text-shadow: 0 1px 6px rgba(0,0,0,0.3);
+  }
+
+  /* ---------- Privacy Report (glass card) ---------- */
+  .glass-card {
+    display: flex; align-items: center; gap: 18px;
+    max-width: 560px;
+    padding: 18px 22px;
+    border-radius: 18px;
+    background: var(--glass);
+    border: 1px solid var(--stroke);
+    backdrop-filter: blur(22px) saturate(140%);
+    -webkit-backdrop-filter: blur(22px) saturate(140%);
+    box-shadow: 0 10px 30px rgba(0,0,0,0.18);
+  }
+  .glass-card .pr-shield { font-size: 22px; opacity: .95; }
+  .glass-card .pr-num {
+    font-size: 40px; font-weight: 700; line-height: 1; min-width: 54px; text-align: center;
+  }
+  .glass-card .pr-text { font-size: 14px; line-height: 1.4; opacity: .95; }
+
+  /* ---------- Reading list ---------- */
+  #reading .reading-list { max-width: 560px; display: flex; flex-direction: column; gap: 8px; }
+  .reading-item {
+    display: block; text-decoration: none; color: inherit;
+    padding: 10px 14px; border-radius: 12px;
+    background: var(--glass); border: 1px solid var(--stroke);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .reading-item:hover { background: rgba(255,255,255,0.28); }
+  .reading-empty { opacity: .8; font-size: 14px; }
+
+  /* ---------- Customize button + panel ---------- */
+  #customize {
+    position: fixed; right: 20px; bottom: 20px; z-index: 10;
+    width: 40px; height: 40px; border: none; cursor: pointer;
+    border-radius: 11px; font-size: 18px;
+    background: var(--panel-bg); color: var(--panel-text);
+    backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+    box-shadow: 0 6px 18px rgba(0,0,0,0.25);
+  }
+  #panel {
+    position: fixed; right: 20px; bottom: 70px; z-index: 10;
+    width: 236px; padding: 10px;
+    border-radius: 14px;
+    background: var(--panel-bg); color: var(--panel-text);
+    backdrop-filter: blur(26px) saturate(160%); -webkit-backdrop-filter: blur(26px) saturate(160%);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.3);
+    border: 1px solid rgba(255,255,255,0.4);
+    font-size: 13.5px;
+  }
+  #panel[hidden] { display: none; }
+  .opt { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; }
+  .opt:hover { background: rgba(0,0,0,0.05); }
+  .opt input { width: 16px; height: 16px; accent-color: #0071e3; }
+  .opt label { flex: 1; cursor: pointer; }
+  .opt.disabled { opacity: .45; }
+  .opt.disabled input, .opt.disabled label { cursor: default; }
+  .panel-sep { height: 1px; background: rgba(0,0,0,0.1); margin: 8px 4px; }
+  .thumbs { display: flex; gap: 8px; padding: 4px; }
+  .thumb {
+    width: 60px; height: 40px; border-radius: 9px; cursor: pointer;
+    border: 2px solid transparent; overflow: hidden; position: relative; padding: 0; background: none;
+  }
+  .thumb.sel { border-color: #0071e3; }
+  .thumb svg { width: 100%; height: 100%; display: block; }
+  .thumb.add {
+    display: flex; align-items: center; justify-content: center;
+    font-size: 20px; color: #86868b; border: 2px dashed rgba(0,0,0,0.2);
+  }
+</style>
+</head>
+<body>
+  <!-- Background: two selectable wallpapers -->
+  <div id="bg" class="show">
+    <!-- Variant: Olas (blue / lavender) -->
+    <svg class="variant waves active" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="sky-w" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#c3d6f2"/>
+          <stop offset="0.4" stop-color="#b7b4ea"/>
+          <stop offset="1" stop-color="#6c5fb2"/>
+        </linearGradient>
+      </defs>
+      <rect width="1440" height="900" fill="url(#sky-w)"/>
+      <path d="M0,470 C 320,410 640,470 900,500 C 1150,528 1320,470 1440,450 L1440,900 L0,900 Z" fill="#9f93d6" opacity="0.55"/>
+      <path d="M0,540 C 300,500 680,580 1000,580 C 1220,580 1360,540 1440,520 L1440,900 L0,900 Z" fill="#8477c6" opacity="0.65"/>
+      <path d="M0,620 C 360,580 700,660 1040,650 C 1250,644 1370,610 1440,600 L1440,900 L0,900 Z" fill="#6c5db2" opacity="0.72"/>
+      <path d="M0,700 C 340,670 720,740 1080,720 C 1270,710 1380,690 1440,682 L1440,900 L0,900 Z" fill="#584a9c" opacity="0.8"/>
+      <path d="M0,782 C 380,760 760,812 1120,796 C 1290,788 1390,772 1440,766 L1440,900 L0,900 Z" fill="#473a86" opacity="0.9"/>
+      <path d="M0,470 C 320,410 640,470 900,500 C 1150,528 1320,470 1440,450" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
+      <path d="M0,620 C 360,580 700,660 1040,650 C 1250,644 1370,610 1440,600" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
+    </svg>
+    <!-- Variant: Atardecer (warm) -->
+    <svg class="variant sunset" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="sky-s" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#ffd7a1"/>
+          <stop offset="0.38" stop-color="#ff9d7c"/>
+          <stop offset="0.72" stop-color="#c76fa4"/>
+          <stop offset="1" stop-color="#6b4a9b"/>
+        </linearGradient>
+      </defs>
+      <rect width="1440" height="900" fill="url(#sky-s)"/>
+      <path d="M0,500 C 320,450 640,510 900,530 C 1150,552 1320,500 1440,484 L1440,900 L0,900 Z" fill="#e67fa0" opacity="0.5"/>
+      <path d="M0,580 C 300,540 680,610 1000,610 C 1220,610 1360,576 1440,560 L1440,900 L0,900 Z" fill="#c266a0" opacity="0.62"/>
+      <path d="M0,660 C 360,620 700,700 1040,688 C 1250,682 1370,650 1440,640 L1440,900 L0,900 Z" fill="#9a559e" opacity="0.72"/>
+      <path d="M0,742 C 380,718 760,772 1120,756 C 1290,748 1390,730 1440,724 L1440,900 L0,900 Z" fill="#6f4897" opacity="0.86"/>
+      <path d="M0,500 C 320,450 640,510 900,530 C 1150,552 1320,500 1440,484" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1.5"/>
+    </svg>
+  </div>
+
+  <main>
+    <section id="favorites">
+      <div class="section-title">Favoritos</div>
+      <div class="grid">
+        <a class="tile" href="https://duckduckgo.com"><span class="icon" style="background:linear-gradient(135deg,#de5833,#b23a1f)">🔍</span><span class="label">DuckDuckGo</span></a>
+        <a class="tile" href="https://www.wikipedia.org"><span class="icon" style="background:#f4f4f4;color:#111">W</span><span class="label">Wikipedia</span></a>
+        <a class="tile" href="https://github.com"><span class="icon" style="background:#1b1f24">🐙</span><span class="label">GitHub</span></a>
+        <a class="tile" href="https://www.youtube.com"><span class="icon" style="background:#ff0033">▶</span><span class="label">YouTube</span></a>
+        <a class="tile" href="https://www.rust-lang.org"><span class="icon" style="background:#1b1b1b">🦀</span><span class="label">Rust</span></a>
+        <a class="tile" href="https://developer.mozilla.org"><span class="icon" style="background:linear-gradient(135deg,#1d6fe0,#15489a)">MDN</span><span class="label">MDN</span></a>
+        <a class="tile" href="https://news.ycombinator.com"><span class="icon" style="background:#ff6600">Y</span><span class="label">Hacker News</span></a>
+        <a class="tile" href="https://crates.io"><span class="icon" style="background:linear-gradient(135deg,#b7410e,#8a3410)">📦</span><span class="label">crates.io</span></a>
+      </div>
+    </section>
+
+    <section id="privacy">
+      <div class="section-title">Reporte de Privacidad</div>
+      <div class="glass-card">
+        <span class="pr-shield">🛡️</span>
+        <span class="pr-num">{{TRACKERS}}</span>
+        <span class="pr-text">En esta sesión, Safari ha evitado que <b>{{TRACKERS}}</b> rastreadores te perfilen eliminando sus parámetros de las direcciones.</span>
+      </div>
+    </section>
+
+    <section id="reading" hidden>
+      <div class="section-title">Lecturas</div>
+      <div class="reading-list" id="reading-list"></div>
+    </section>
+  </main>
+
+  <button id="customize" title="Personalizar página de inicio">⚙️</button>
+  <div id="panel" hidden>
+    <div class="opt"><input type="checkbox" id="opt-fav" checked><label for="opt-fav">Favoritos</label></div>
+    <div class="opt disabled"><input type="checkbox" id="opt-freq" disabled><label for="opt-freq">Visitados frecuentemente</label></div>
+    <div class="opt"><input type="checkbox" id="opt-priv" checked><label for="opt-priv">Reporte de Privacidad</label></div>
+    <div class="opt disabled"><input type="checkbox" id="opt-siri" disabled><label for="opt-siri">Sugerencias de Siri</label></div>
+    <div class="opt"><input type="checkbox" id="opt-read"><label for="opt-read">Lecturas</label></div>
+    <div class="opt disabled"><input type="checkbox" id="opt-icloud" disabled><label for="opt-icloud">Pestañas de iCloud</label></div>
+    <div class="panel-sep"></div>
+    <div class="opt"><input type="checkbox" id="opt-bg" checked><label for="opt-bg">Imagen de fondo</label></div>
+    <div class="thumbs">
+      <button class="thumb sel" data-variant="waves" title="Olas">
+        <svg viewBox="0 0 60 40" preserveAspectRatio="none"><rect width="60" height="40" fill="#8b7fd0"/><path d="M0,24 Q20,16 40,22 T60,20 V40 H0 Z" fill="#5a4ca0"/></svg>
+      </button>
+      <button class="thumb" data-variant="sunset" title="Atardecer">
+        <svg viewBox="0 0 60 40" preserveAspectRatio="none"><rect width="60" height="40" fill="#ff9d7c"/><path d="M0,26 Q20,18 40,24 T60,22 V40 H0 Z" fill="#9a559e"/></svg>
+      </button>
+      <button class="thumb add" title="Añadir fondo (próximamente)">＋</button>
+    </div>
+  </div>
+
+<script>
+  const READING = {{READING_JSON}};
+
+  // Restore saved preferences (best-effort; about:blank may block storage).
+  function load(key, def) {
+    try { const v = localStorage.getItem(key); return v === null ? def : v; }
+    catch (e) { return def; }
+  }
+  function save(key, val) { try { localStorage.setItem(key, val); } catch (e) {} }
+
+  const $ = (id) => document.getElementById(id);
+
+  function setSection(secId, on) { const s = $(secId); if (s) s.hidden = !on; }
+  function setBgOn(on) { document.body.classList.toggle('no-bg', !on); }
+  function setVariant(name) {
+    document.querySelectorAll('#bg .variant').forEach(v => v.classList.toggle('active', v.classList.contains(name)));
+    document.querySelectorAll('.thumb[data-variant]').forEach(t => t.classList.toggle('sel', t.dataset.variant === name));
+    save('bg-variant', name);
+  }
+
+  // Render reading list.
+  (function renderReading() {
+    const box = $('reading-list');
+    if (!box) return;
+    if (!READING.length) {
+      box.innerHTML = '<div class="reading-empty">Aún no has guardado páginas. Usa Ctrl+D o el botón 🔖.</div>';
+      return;
+    }
+    box.innerHTML = '';
+    READING.slice(0, 12).forEach(it => {
+      const a = document.createElement('a');
+      a.className = 'reading-item';
+      a.href = it.u;
+      a.textContent = it.t || it.u;
+      a.title = it.u;
+      box.appendChild(a);
+    });
+  })();
+
+  // Wire the checkboxes.
+  const opts = [
+    ['opt-fav', 'favorites', 'show-fav', true],
+    ['opt-priv', 'privacy', 'show-priv', true],
+    ['opt-read', 'reading', 'show-read', false],
+  ];
+  opts.forEach(([id, sec, key, def]) => {
+    const on = load(key, def ? '1' : '0') === '1';
+    const cb = $(id);
+    cb.checked = on;
+    setSection(sec, on);
+    cb.addEventListener('change', () => { setSection(sec, cb.checked); save(key, cb.checked ? '1' : '0'); });
+  });
+
+  // Background on/off.
+  const bgOn = load('bg-on', '1') === '1';
+  $('opt-bg').checked = bgOn;
+  setBgOn(bgOn);
+  $('opt-bg').addEventListener('change', () => { setBgOn($('opt-bg').checked); save('bg-on', $('opt-bg').checked ? '1' : '0'); });
+
+  // Background variant.
+  setVariant(load('bg-variant', 'waves'));
+  document.querySelectorAll('.thumb[data-variant]').forEach(t => {
+    t.addEventListener('click', () => setVariant(t.dataset.variant));
+  });
+
+  // Customize panel toggle.
+  $('customize').addEventListener('click', () => { $('panel').hidden = !$('panel').hidden; });
+  document.addEventListener('click', (e) => {
+    if (!$('panel').hidden && !$('panel').contains(e.target) && e.target !== $('customize')) $('panel').hidden = true;
+  });
+</script>
+</body>
+</html>
