@@ -14,6 +14,8 @@
 //!   * A local, persistent Reading List
 //!   * Profiles — separate, persistent cookies/history/cache per profile
 //!   * Tab Groups — named groups of tabs you can switch between
+//!   * A download manager with a chosen destination (fixed folder or a
+//!     "ask every time" save dialog) and live progress, like Safari's
 //!
 //! Per-tab process isolation, the fast JavaScriptCore engine and modern web
 //! standards come for free from WebKit itself.
@@ -27,16 +29,18 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, Entry, EntryIconPosition,
-    HeaderBar, IconSize, Image, Label, ListBox, MenuButton, Notebook, Orientation, Popover,
-    ReliefStyle, ScrolledWindow, Separator, Stack, StyleContext,
+    Application, ApplicationWindow, Box as GtkBox, Button, CheckButton, CssProvider, Entry,
+    EntryIconPosition, FileChooserAction, FileChooserDialog, HeaderBar, IconSize, Image, Label,
+    ListBox, MenuButton, Notebook, Orientation, Popover, ProgressBar, ReliefStyle, ResponseType,
+    ScrolledWindow, Separator, Stack, StyleContext,
 };
 // webkit2gtk 2.0 has no `prelude`; its extension traits are re-exported at the
 // crate root, so we bring in the ones whose methods we actually call.
 use webkit2gtk::{
-    CookieAcceptPolicy, CookieManagerExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
-    PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt, WebContext, WebContextExt,
-    WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    CookieAcceptPolicy, CookieManagerExt, Download, DownloadExt, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, SettingsExt,
+    URIRequestExt, URIResponseExt, WebContext, WebContextExt, WebView, WebViewExt,
+    WebsiteDataManager, WebsiteDataManagerExt,
 };
 
 const APP_ID: &str = "org.rustsafari.Browser";
@@ -69,6 +73,7 @@ notebook > header tab button { padding: 0; min-width: 18px; min-height: 18px; bo
 .popmenu { padding: 8px; }
 .popmenu button { border-radius: 8px; padding: 6px 10px; }
 .privacy-title { font-weight: 700; font-size: 1.05em; }
+.dl-active { color: #0071e3; }
 "#;
 
 // ===========================================================================
@@ -138,6 +143,102 @@ impl ReadingList {
         self.items.borrow_mut().retain(|(u, _)| u != uri);
         self.save();
     }
+}
+
+// ===========================================================================
+// Downloads — destination preference + live progress (Safari-style)
+// ===========================================================================
+
+/// The lifecycle phase of a single download, used to drive the row UI and to
+/// finalize (badge/counter) exactly once.
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Active,
+    Done,
+    Failed,
+    Canceled,
+}
+
+/// Where downloaded files go. Either a fixed folder, or a "Guardar como" dialog
+/// shown for each download (Safari's "Preguntar para cada descarga").
+struct DownloadPrefs {
+    ask: bool,
+    dir: PathBuf,
+}
+
+impl DownloadPrefs {
+    fn config_path() -> PathBuf {
+        data_dir().join("downloads.conf")
+    }
+
+    fn default_dir() -> PathBuf {
+        glib::user_special_dir(glib::UserDirectory::Downloads)
+            .unwrap_or_else(|| glib::home_dir().join("Descargas"))
+    }
+
+    fn load() -> DownloadPrefs {
+        let mut ask = true; // default: ask where to save, like Safari can
+        let mut dir = Self::default_dir();
+        if let Ok(text) = fs::read_to_string(Self::config_path()) {
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    match k.trim() {
+                        "ask" => ask = v.trim() == "true",
+                        "dir" if !v.trim().is_empty() => dir = PathBuf::from(v.trim()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        DownloadPrefs { ask, dir }
+    }
+
+    fn save(&self) {
+        let out = format!("ask={}\ndir={}\n", self.ask, self.dir.to_string_lossy());
+        let _ = fs::write(Self::config_path(), out);
+    }
+}
+
+/// Human-readable byte size, e.g. 1536 -> "1.5 KB".
+fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut f = n as f64;
+    let mut i = 0;
+    while f >= 1024.0 && i < UNITS.len() - 1 {
+        f /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{f:.1} {}", UNITS[i])
+    }
+}
+
+/// A non-colliding path inside `dir` for `filename`, appending " (1)", " (2)" …
+/// before the extension if needed.
+fn unique_path(dir: &std::path::Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let p = std::path::Path::new(filename);
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "descarga".to_string());
+    let ext = p.extension().map(|s| s.to_string_lossy().into_owned());
+    for i in 1.. {
+        let name = match &ext {
+            Some(e) => format!("{stem} ({i}).{e}"),
+            None => format!("{stem} ({i})"),
+        };
+        let c = dir.join(name);
+        if !c.exists() {
+            return c;
+        }
+    }
+    unreachable!()
 }
 
 // ===========================================================================
@@ -241,6 +342,12 @@ struct Ui {
     reading: ReadingList,
     groups_path: PathBuf,
     profiles_path: PathBuf,
+    // Downloads
+    dl_prefs: Rc<RefCell<DownloadPrefs>>,
+    dl_btn: MenuButton,
+    dl_list: ListBox,
+    dl_empty: Label,
+    dl_active: Rc<Cell<u32>>,
 }
 
 impl Ui {
@@ -346,11 +453,13 @@ impl Ui {
         // Tab label: title + close button.
         let tab_box = GtkBox::new(Orientation::Horizontal, 6);
         let base_title = if private {
-            "🕶 Pestaña privada"
+            "🕶 Pestaña privada".to_string()
+        } else if let Some(u) = uri {
+            display_host(u)
         } else {
-            "Nueva pestaña"
+            "Nueva pestaña".to_string()
         };
-        let tab_label = Label::new(Some(base_title));
+        let tab_label = Label::new(Some(base_title.as_str()));
         tab_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         tab_label.set_width_chars(14);
         tab_label.set_max_width_chars(20);
@@ -533,8 +642,12 @@ impl Ui {
         {
             let ui = self.clone();
             notebook.connect_switch_page(move |nb, page, _| {
-                if ui.current_notebook().as_ref() == Some(nb) {
-                    if let Some(wv) = page.downcast_ref::<WebView>() {
+                if let Some(wv) = page.downcast_ref::<WebView>() {
+                    // Load a lazily-restored tab the first time it is selected.
+                    if let Some(uri) = unsafe { wv.steal_data::<String>("safari_pending") } {
+                        wv.load_uri(&uri);
+                    }
+                    if ui.current_notebook().as_ref() == Some(nb) {
                         ui.sync_chrome(wv);
                     }
                 }
@@ -553,8 +666,14 @@ impl Ui {
         if urls.is_empty() {
             self.new_tab_in(&notebook, None, true, false);
         } else {
-            for u in urls {
-                self.new_tab_in(&notebook, Some(u), true, false);
+            // Load only the first tab now; restore the rest lazily (they load
+            // when first selected) so a saved session with many heavy tabs
+            // doesn't blow past WebKit's memory limit at startup.
+            for (i, u) in urls.iter().enumerate() {
+                let wv = self.new_tab_in(&notebook, Some(u), i == 0, false);
+                if i != 0 {
+                    unsafe { wv.set_data("safari_pending", u.clone()) };
+                }
             }
             notebook.set_current_page(Some(0));
         }
@@ -629,6 +748,7 @@ impl Ui {
             return;
         }
         let ctx = make_profile_ctx(name);
+        self.attach_downloads(&ctx);
         self.profiles.borrow_mut().push(Profile {
             name: name.to_string(),
             ctx,
@@ -637,11 +757,289 @@ impl Ui {
         self.save_profiles();
         self.refresh_labels();
     }
+
+    // --- Downloads ---------------------------------------------------------
+
+    /// Route a context's downloads through our manager.
+    fn attach_downloads(&self, ctx: &WebContext) {
+        let ui = self.clone();
+        ctx.connect_download_started(move |_ctx, download| {
+            ui.on_download_started(download);
+        });
+    }
+
+    /// Tint the toolbar button and update its tooltip while downloads run.
+    fn update_dl_badge(&self) {
+        let n = self.dl_active.get();
+        let sc = self.dl_btn.style_context();
+        if n > 0 {
+            self.dl_btn
+                .set_tooltip_text(Some(&format!("Descargas — {n} activa(s)")));
+            sc.add_class("dl-active");
+        } else {
+            self.dl_btn.set_tooltip_text(Some("Descargas"));
+            sc.remove_class("dl-active");
+        }
+    }
+
+    /// Wire up a freshly started download: choose a destination (fixed folder or
+    /// a save dialog), then track its progress in a row in the downloads list.
+    fn on_download_started(&self, download: &Download) {
+        // Per-download mutable state shared across the signal closures.
+        let phase = Rc::new(Cell::new(Phase::Active));
+        let path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+        let received = Rc::new(Cell::new(0u64));
+        let total = Rc::new(Cell::new(0u64));
+        let finalized = Rc::new(Cell::new(false));
+
+        // --- Row widgets ---
+        let row = GtkBox::new(Orientation::Vertical, 3);
+        row.set_margin_top(4);
+        row.set_margin_bottom(4);
+        let top = GtkBox::new(Orientation::Horizontal, 6);
+        let name = Label::new(Some("Preparando descarga…"));
+        name.set_xalign(0.0);
+        name.set_hexpand(true);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        name.set_max_width_chars(34);
+        let action = Button::new();
+        action.set_relief(ReliefStyle::None);
+        action.set_image(Some(&Image::from_icon_name(
+            Some("process-stop-symbolic"),
+            IconSize::Menu,
+        )));
+        action.set_tooltip_text(Some("Cancelar"));
+        top.pack_start(&name, true, true, 0);
+        top.pack_start(&action, false, false, 0);
+        let bar = ProgressBar::new();
+        let status = Label::new(Some("Iniciando…"));
+        status.set_xalign(0.0);
+        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        row.pack_start(&top, false, false, 0);
+        row.pack_start(&bar, false, false, 0);
+        row.pack_start(&status, false, false, 0);
+
+        self.dl_empty.hide();
+        self.dl_list.insert(&row, 0);
+        self.dl_list.show_all();
+
+        self.dl_active.set(self.dl_active.get() + 1);
+        self.update_dl_badge();
+
+        // Finalize (decrement the active counter) exactly once.
+        let finalize = {
+            let ui = self.clone();
+            let finalized = finalized.clone();
+            move || {
+                if !finalized.replace(true) {
+                    ui.dl_active.set(ui.dl_active.get().saturating_sub(1));
+                    ui.update_dl_badge();
+                }
+            }
+        };
+
+        // Action button: cancel while active, open the file once done.
+        {
+            let phase = phase.clone();
+            let path = path.clone();
+            let download = download.clone();
+            let window = self.window.clone();
+            action.connect_clicked(move |_| match phase.get() {
+                Phase::Active => {
+                    phase.set(Phase::Canceled);
+                    download.cancel();
+                }
+                Phase::Done => {
+                    if let Some(p) = path.borrow().as_ref() {
+                        if let Ok(uri) = glib::filename_to_uri(p, None) {
+                            let _ = gtk::show_uri_on_window(Some(&window), &uri, 0);
+                        }
+                    }
+                }
+                _ => {}
+            });
+        }
+
+        // Decide where the file is saved (runs before data flows).
+        {
+            let ui = self.clone();
+            let name = name.clone();
+            let status = status.clone();
+            let total = total.clone();
+            let path = path.clone();
+            let phase = phase.clone();
+            let action = action.clone();
+            let finalize = finalize.clone();
+            download.connect_decide_destination(move |dl, suggested| {
+                if let Some(resp) = dl.response() {
+                    let cl = resp.content_length();
+                    if cl > 0 {
+                        total.set(cl);
+                    }
+                }
+                let suggested = suggested.trim();
+                let suggested = if suggested.is_empty() {
+                    "descarga"
+                } else {
+                    suggested
+                };
+
+                let (ask, dir) = {
+                    let p = ui.dl_prefs.borrow();
+                    (p.ask, p.dir.clone())
+                };
+                let dest: Option<PathBuf> = if ask {
+                    let dialog = FileChooserDialog::with_buttons(
+                        Some("Guardar como"),
+                        Some(&ui.window),
+                        FileChooserAction::Save,
+                        &[
+                            ("Cancelar", ResponseType::Cancel),
+                            ("Guardar", ResponseType::Accept),
+                        ],
+                    );
+                    let _ = dialog.set_current_folder(&dir);
+                    dialog.set_current_name(suggested);
+                    dialog.set_do_overwrite_confirmation(true);
+                    let chosen = match dialog.run() {
+                        ResponseType::Accept => dialog.filename(),
+                        _ => None,
+                    };
+                    dialog.close();
+                    chosen
+                } else {
+                    let _ = fs::create_dir_all(&dir);
+                    Some(unique_path(&dir, suggested))
+                };
+
+                match dest {
+                    Some(p) => {
+                        dl.set_allow_overwrite(true);
+                        dl.set_destination(&p.to_string_lossy());
+                        let shown = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| suggested.to_string());
+                        name.set_text(&shown);
+                        name.set_tooltip_text(Some(&p.to_string_lossy()));
+                        status.set_text("Iniciando…");
+                        *path.borrow_mut() = Some(p);
+                        true
+                    }
+                    None => {
+                        phase.set(Phase::Canceled);
+                        dl.cancel();
+                        status.set_text("Cancelada");
+                        action.hide();
+                        finalize();
+                        true
+                    }
+                }
+            });
+        }
+
+        // Progress bar.
+        {
+            let bar = bar.clone();
+            download.connect_estimated_progress_notify(move |dl| {
+                bar.set_fraction(dl.estimated_progress());
+            });
+        }
+
+        // Bytes received -> "X de Y".
+        {
+            let status = status.clone();
+            let received = received.clone();
+            let total = total.clone();
+            let phase = phase.clone();
+            download.connect_received_data(move |_dl, len| {
+                if phase.get() != Phase::Active {
+                    return;
+                }
+                received.set(received.get() + len);
+                let r = received.get();
+                let t = total.get();
+                if t > 0 {
+                    status.set_text(&format!("{} de {}", human_bytes(r), human_bytes(t)));
+                } else {
+                    status.set_text(&human_bytes(r));
+                }
+            });
+        }
+
+        // Completed.
+        {
+            let bar = bar.clone();
+            let status = status.clone();
+            let action = action.clone();
+            let phase = phase.clone();
+            let path = path.clone();
+            let finalize = finalize.clone();
+            download.connect_finished(move |_dl| {
+                if phase.get() != Phase::Active {
+                    return;
+                }
+                let saved = path.borrow().as_ref().map(|p| p.exists()).unwrap_or(false);
+                if saved {
+                    phase.set(Phase::Done);
+                    bar.set_fraction(1.0);
+                    let size = path
+                        .borrow()
+                        .as_ref()
+                        .and_then(|p| fs::metadata(p).ok())
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    status.set_text(&format!("Completada — {}", human_bytes(size)));
+                    action.set_image(Some(&Image::from_icon_name(
+                        Some("document-open-symbolic"),
+                        IconSize::Menu,
+                    )));
+                    action.set_tooltip_text(Some("Abrir"));
+                } else {
+                    phase.set(Phase::Canceled);
+                    status.set_text("Cancelada");
+                    action.hide();
+                }
+                finalize();
+            });
+        }
+
+        // Failed or canceled.
+        {
+            let status = status.clone();
+            let action = action.clone();
+            let phase = phase.clone();
+            download.connect_failed(move |_dl, _err| {
+                let canceled = phase.get() == Phase::Canceled;
+                phase.set(if canceled { Phase::Canceled } else { Phase::Failed });
+                status.set_text(if canceled {
+                    "Cancelada"
+                } else {
+                    "Error en la descarga"
+                });
+                action.hide();
+                finalize();
+            });
+        }
+    }
 }
 
 // ===========================================================================
 // URL privacy helpers
 // ===========================================================================
+
+/// A short tab label derived from a URL: its host without a leading "www.".
+fn display_host(url: &str) -> String {
+    let after = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let host = after.split(['/', '?', '#']).next().unwrap_or(after);
+    let host = host.split(':').next().unwrap_or(host);
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    if host.is_empty() {
+        "Nueva pestaña".to_string()
+    } else {
+        host.to_string()
+    }
+}
 
 fn is_local_host(host: &str) -> bool {
     let h = host.to_ascii_lowercase();
@@ -1159,6 +1557,96 @@ fn build_menu_popover(btn: &MenuButton, ui: &Ui) {
     btn.set_popover(Some(&pop));
 }
 
+/// The downloads popover: a destination preference (ask vs. fixed folder) on
+/// top of the live list of downloads (kept in `ui.dl_list`).
+fn build_downloads_popover(btn: &MenuButton, ui: &Ui) {
+    let pop = Popover::new(Some(btn));
+    let vbox = GtkBox::new(Orientation::Vertical, 8);
+    vbox.style_context().add_class("popmenu");
+    vbox.set_width_request(380);
+
+    let title = Label::new(None);
+    title.set_markup("⬇️ Descargas");
+    title.set_xalign(0.0);
+    title.style_context().add_class("privacy-title");
+    vbox.pack_start(&title, false, false, 0);
+
+    // Ask-every-time toggle.
+    let ask = CheckButton::with_label("Preguntar dónde guardar cada archivo");
+    ask.set_active(ui.dl_prefs.borrow().ask);
+    {
+        let ui = ui.clone();
+        ask.connect_toggled(move |c| {
+            let mut p = ui.dl_prefs.borrow_mut();
+            p.ask = c.is_active();
+            p.save();
+        });
+    }
+    vbox.pack_start(&ask, false, false, 0);
+
+    // Fixed-folder chooser.
+    let folder_row = GtkBox::new(Orientation::Horizontal, 6);
+    let folder_prefix = Label::new(Some("Carpeta:"));
+    let folder_lbl = Label::new(None);
+    folder_lbl.set_xalign(0.0);
+    folder_lbl.set_hexpand(true);
+    folder_lbl.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    let cur_dir = ui.dl_prefs.borrow().dir.to_string_lossy().into_owned();
+    folder_lbl.set_text(&cur_dir);
+    folder_lbl.set_tooltip_text(Some(&cur_dir));
+    let folder_btn = Button::with_label("Cambiar…");
+    folder_btn.set_relief(ReliefStyle::None);
+    {
+        let ui = ui.clone();
+        let folder_lbl = folder_lbl.clone();
+        folder_btn.connect_clicked(move |_| {
+            let dialog = FileChooserDialog::with_buttons(
+                Some("Carpeta de descargas"),
+                Some(&ui.window),
+                FileChooserAction::SelectFolder,
+                &[
+                    ("Cancelar", ResponseType::Cancel),
+                    ("Elegir", ResponseType::Accept),
+                ],
+            );
+            let _ = dialog.set_current_folder(&ui.dl_prefs.borrow().dir);
+            let chosen = match dialog.run() {
+                ResponseType::Accept => dialog.filename(),
+                _ => None,
+            };
+            dialog.close();
+            if let Some(p) = chosen {
+                let shown = p.to_string_lossy().into_owned();
+                folder_lbl.set_text(&shown);
+                folder_lbl.set_tooltip_text(Some(&shown));
+                let mut pr = ui.dl_prefs.borrow_mut();
+                pr.dir = p;
+                pr.save();
+            }
+        });
+    }
+    folder_row.pack_start(&folder_prefix, false, false, 0);
+    folder_row.pack_start(&folder_lbl, true, true, 0);
+    folder_row.pack_start(&folder_btn, false, false, 0);
+    vbox.pack_start(&folder_row, false, false, 0);
+
+    vbox.pack_start(&Separator::new(Orientation::Horizontal), false, false, 0);
+
+    // The live list of downloads lives on the Ui so download signals can append
+    // to it; here we just place it (and its empty-state label) in the popover.
+    vbox.pack_start(&ui.dl_empty, false, false, 0);
+    let scroller = ScrolledWindow::builder()
+        .min_content_height(240)
+        .min_content_width(360)
+        .build();
+    scroller.add(&ui.dl_list);
+    vbox.pack_start(&scroller, true, true, 0);
+
+    pop.add(&vbox);
+    vbox.show_all();
+    btn.set_popover(Some(&pop));
+}
+
 // ===========================================================================
 // Application bootstrap
 // ===========================================================================
@@ -1204,9 +1692,18 @@ fn build_ui(app: &Application) {
     let profile_btn = menu_button_label("Perfiles");
     let privacy_btn = menu_button_icon("security-high-symbolic", "Reporte de Privacidad");
     let reading_btn = menu_button_icon("user-bookmarks-symbolic", "Lecturas");
+    let dl_btn = menu_button_icon("folder-download-symbolic", "Descargas");
     let menu_btn = menu_button_icon("open-menu-symbolic", "Menú");
     back_btn.set_sensitive(false);
     forward_btn.set_sensitive(false);
+
+    // Downloads: preferences + the (initially empty) live list.
+    let dl_prefs = Rc::new(RefCell::new(DownloadPrefs::load()));
+    let dl_list = ListBox::new();
+    let dl_empty = Label::new(Some("No hay descargas todavía."));
+    dl_empty.set_xalign(0.0);
+    dl_empty.set_margin_top(6);
+    dl_empty.set_margin_bottom(6);
 
     let url_entry = Entry::new();
     url_entry.set_placeholder_text(Some("Buscar o escribir una dirección"));
@@ -1234,6 +1731,7 @@ fn build_ui(app: &Application) {
     header.pack_end(&new_tab_btn);
     header.pack_end(&reading_btn);
     header.pack_end(&privacy_btn);
+    header.pack_end(&dl_btn);
 
     window.set_titlebar(Some(&header));
     window.add(&stack);
@@ -1255,13 +1753,25 @@ fn build_ui(app: &Application) {
         reading: ReadingList::load(),
         groups_path,
         profiles_path,
+        dl_prefs,
+        dl_btn: dl_btn.clone(),
+        dl_list: dl_list.clone(),
+        dl_empty: dl_empty.clone(),
+        dl_active: Rc::new(Cell::new(0)),
     };
 
     build_privacy_popover(&privacy_btn, &ui);
     build_reading_popover(&reading_btn, &ui);
     build_group_popover(&group_btn, &ui);
     build_profile_popover(&profile_btn, &ui);
+    build_downloads_popover(&dl_btn, &ui);
     build_menu_popover(&menu_btn, &ui);
+
+    // Route every context's downloads (all profiles + private) to the manager.
+    for p in ui.profiles.borrow().iter() {
+        ui.attach_downloads(&p.ctx);
+    }
+    ui.attach_downloads(&ui.private_ctx);
 
     // --- Toolbar wiring ----------------------------------------------------
     {
